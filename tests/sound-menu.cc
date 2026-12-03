@@ -195,6 +195,70 @@ TEST_F(SoundMenuTest, AddRemovePlayerNoPrev) {
     check_player_control_buttons(true, true, false);
 }
 
+/* Index of the volume slider in the volume section (section 0 of the menu). */
+static int find_volume_slider (GMenuModel * section) {
+    for (int i = 0; i < g_menu_model_get_n_items(section); i++) {
+        gchar * action = nullptr;
+        if (g_menu_model_get_item_attribute(section, i, "action", "s", &action)) {
+            bool found = g_str_has_prefix(action, "indicator.volume") && !g_str_has_prefix(action, "indicator.volume-");
+            g_free(action);
+            if (found)
+                return i;
+        }
+    }
+    return -1;
+}
+
+static void expect_role_submenu (SoundMenu * menu) {
+    GMenuModel * section = g_menu_model_get_item_link(G_MENU_MODEL(menu->menu), 0, G_MENU_LINK_SECTION);
+    ASSERT_NE(nullptr, section);
+    int slider = find_volume_slider(section);
+    ASSERT_NE(-1, slider);
+
+    GMenuModel * sub = g_menu_model_get_item_link(section, slider, G_MENU_LINK_SUBMENU);
+    ASSERT_NE(nullptr, sub);
+    ASSERT_EQ(4, g_menu_model_get_n_items(sub));
+
+    const char * actions[] = { "indicator.volume-alert", "indicator.volume-multimedia",
+                               "indicator.volume-alarm", "indicator.volume-phone" };
+    for (int i = 0; i < 4; i++) {
+        gchar * action = nullptr;
+        gchar * type = nullptr;
+        ASSERT_TRUE(g_menu_model_get_item_attribute(sub, i, "action", "s", &action));
+        EXPECT_STREQ(actions[i], action);
+        ASSERT_TRUE(g_menu_model_get_item_attribute(sub, i, "x-ayatana-type", "s", &type));
+        EXPECT_STREQ("org.ayatana.indicator.slider", type);
+        g_free(action);
+        g_free(type);
+    }
+    g_clear_object(&sub);
+    g_clear_object(&section);
+}
+
+TEST_F(SoundMenuTest, PhoneSliderHasRoleSubmenu) {
+    SoundMenu * menu = sound_menu_new (nullptr, SOUND_MENU_DISPLAY_FLAGS_SHOW_ROLE_VOLUMES);
+    expect_role_submenu(menu);
+    g_clear_object(&menu);
+}
+
+TEST_F(SoundMenuTest, DesktopSliderHasNoSubmenu) {
+    SoundMenu * menu = sound_menu_new (nullptr, SOUND_MENU_DISPLAY_FLAGS_SHOW_MUTE);
+    GMenuModel * section = g_menu_model_get_item_link(G_MENU_MODEL(menu->menu), 0, G_MENU_LINK_SECTION);
+    ASSERT_NE(nullptr, section);
+    int slider = find_volume_slider(section);
+    ASSERT_NE(-1, slider);
+    EXPECT_EQ(nullptr, g_menu_model_get_item_link(section, slider, G_MENU_LINK_SUBMENU));
+    g_clear_object(&section);
+    g_clear_object(&menu);
+}
+
+TEST_F(SoundMenuTest, SubmenuSurvivesOutputChange) {
+    SoundMenu * menu = sound_menu_new (nullptr, SOUND_MENU_DISPLAY_FLAGS_SHOW_ROLE_VOLUMES);
+    sound_menu_update_volume_slider(menu, VOLUME_CONTROL_ACTIVE_OUTPUT_HEADPHONES);
+    expect_role_submenu(menu);
+    g_clear_object(&menu);
+}
+
 TEST_F(SoundMenuTest, AddRemovePlayerNoPlay) {
     check_player_control_buttons(false, true, true);
 }

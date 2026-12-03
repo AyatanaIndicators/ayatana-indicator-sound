@@ -253,6 +253,25 @@ target_link_libraries (
 add_test(notifications-test notifications-test)
 
 ###########################
+# Role Volume Test
+###########################
+
+add_executable (role-volume-test role-volume-test.cc)
+add_dependencies (role-volume-test gschemas-compiled)
+target_link_options (role-volume-test PRIVATE -no-pie)
+target_link_libraries (
+    role-volume-test
+    indicator-sound-service-lib
+    vala-mocks-lib
+    pulse-mock
+    ${SOUNDSERVICE_LIBRARIES}
+    ${TEST_LIBRARIES}
+    ${GMOCK_LIBRARIES}
+)
+
+add_test(role-volume-test role-volume-test)
+
+###########################
 # Accounts Service User
 ###########################
 
