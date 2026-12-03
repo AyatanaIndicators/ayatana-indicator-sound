@@ -29,7 +29,8 @@ public class SoundMenu: Object
         GREETER_PLAYERS = 8,
         SHOW_SILENT_MODE = 16,
         HIDE_INACTIVE_PLAYERS_PLAY_CONTROLS = 32,
-        ADD_PLAY_CONTROL_INACTIVE_PLAYER = 64
+        ADD_PLAY_CONTROL_INACTIVE_PLAYER = 64,
+        SHOW_ROLE_VOLUMES = 128
     }
 
     public enum PlayerSectionPosition {
@@ -47,6 +48,7 @@ public class SoundMenu: Object
          */
 
         this.volume_section = new Menu ();
+        this.show_role_volumes = (flags & DisplayFlags.SHOW_ROLE_VOLUMES) != 0;
 
         if ((flags & DisplayFlags.SHOW_MUTE) != 0)
         {
@@ -67,9 +69,7 @@ public class SoundMenu: Object
             volume_section.append_item(item);
         }
 
-        volume_section.append_item (this.create_slider_menu_item (_("Volume"), "indicator.volume(0)", 0.0, 1.0, 0.01,
-                                                                  "audio-volume-low-zero",
-                                                                  "audio-volume-high", true));
+        volume_section.append_item (this.create_volume_slider (_("Volume")));
 
         this.menu = new Menu ();
         this.menu.append_section (null, volume_section);
@@ -288,9 +288,7 @@ public class SoundMenu: Object
                     break;
             }
             this.volume_section.remove (index);
-            this.volume_section.insert_item (index, this.create_slider_menu_item (_(label), "indicator.volume(0)", 0.0, 1.0, 0.01,
-                                                                  "audio-volume-low-zero",
-                                                                  "audio-volume-high", true));
+            this.volume_section.insert_item (index, this.create_volume_slider (_(label)));
         }
     }
 
@@ -298,6 +296,7 @@ public class SoundMenu: Object
     public Menu menu;
     Menu volume_section;
     bool mic_volume_shown;
+    bool show_role_volumes = false;
     bool settings_shown = false;
     bool high_volume_warning_shown = false;
     bool hide_inactive;
@@ -465,6 +464,36 @@ public class SoundMenu: Object
         if (index != -1) {
             update_player_section (player, index);
         }
+    }
+
+    /* The main volume slider. With SHOW_ROLE_VOLUMES it carries a submenu
+     * with one slider per media role, which the shell can show inline. */
+    MenuItem create_volume_slider (string label) {
+        var slider = this.create_slider_menu_item (label, "indicator.volume(0)", 0.0, 1.0, 0.01,
+                                                   "audio-volume-low-zero",
+                                                   "audio-volume-high", true);
+        if (this.show_role_volumes)
+            slider.set_submenu (this.create_role_volume_menu ());
+        return slider;
+    }
+
+    Menu create_role_volume_menu () {
+        var roles = new Menu ();
+        /* TRANSLATORS: volume of ringtones and notification sounds */
+        roles.append_item (this.create_role_slider (_("Ringtone & notifications"), "indicator.volume-alert"));
+        /* TRANSLATORS: volume of music, videos and other media */
+        roles.append_item (this.create_role_slider (_("Media"), "indicator.volume-multimedia"));
+        /* TRANSLATORS: volume of alarms */
+        roles.append_item (this.create_role_slider (_("Alarms"), "indicator.volume-alarm"));
+        /* TRANSLATORS: volume of the other person during phone calls */
+        roles.append_item (this.create_role_slider (_("Calls"), "indicator.volume-phone"));
+        return roles;
+    }
+
+    MenuItem create_role_slider (string label, string action) {
+        return this.create_slider_menu_item (label, action, 0.0, 1.0, 0.01,
+                                             "audio-volume-low-zero",
+                                             "audio-volume-high", false);
     }
 
     MenuItem create_slider_menu_item (string label, string action, double min, double max, double step, string min_icon_name, string max_icon_name, bool sync_action) {

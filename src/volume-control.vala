@@ -84,4 +84,14 @@ public abstract class VolumeControl : Object
 
 	public abstract VolumeControl.ActiveOutput active_output();
 	public signal void active_output_changed (VolumeControl.ActiveOutput active_output);
+
+	/* Per-role volumes: the stored volume of each media role (PulseAudio
+	 * stream-restore entries "sink-input-by-media-role:<role>"), in the
+	 * range [0.0, 1.0] where 1.0 is 100 %. They are independent of the
+	 * active-stream volume above, which follows whatever is playing. */
+	public virtual bool role_available (VolumeControl.Stream role) { return false; }
+	public virtual double get_role_volume (VolumeControl.Stream role) { return 0.0; }
+	public virtual void set_role_volume (VolumeControl.Stream role, double volume) { }
+	public signal void role_volume_changed (VolumeControl.Stream role, double volume);
+	public signal void role_availability_changed ();
 }

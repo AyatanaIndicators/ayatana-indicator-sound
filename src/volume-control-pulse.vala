@@ -48,6 +48,9 @@ public class VolumeControlPulse : VolumeControl
     private string? _objp_role_alarm = null;
     private string? _objp_role_phone = null;
     private uint _pa_volume_sig_count = 0;
+    /* Last known stored volume of each role, raw PulseAudio units,
+     * indexed by VolumeControl.Stream. Only touched on the main loop. */
+    private PulseAudio.Volume _role_raw_volumes[4];
 
     private uint _local_volume_timer = 0;
     private uint _accountservice_volume_timer = 0;
@@ -304,6 +307,17 @@ public class VolumeControlPulse : VolumeControl
     private DBusMessage pulse_dbus_filter (DBusConnection connection, owned DBusMessage message, bool incoming)
     {
         if (message.get_message_type () == DBusMessageType.SIGNAL) {
+            if (message.get_member () == "VolumeUpdated") {
+                int role = role_for_path (message.get_path ());
+                if (role != -1) {
+                    PulseAudio.Volume raw = max_channel_volume (message.get_body ().get_child_value (0));
+                    Idle.add (() => {
+                        update_role_volume ((VolumeControl.Stream) role, raw);
+                        return Source.REMOVE;
+                    });
+                }
+            }
+
             string active_role_objp = _objp_role_alert;
             if (_active_sink_input != -1)
                 active_role_objp = _sink_input_hash.get (_active_sink_input);
@@ -372,7 +386,11 @@ public class VolumeControlPulse : VolumeControl
             /* Listen for role volume changes from pulse itself (external clients) */
             try {
                 var builder = new VariantBuilder (VariantType.OBJECT_PATH_ARRAY);
-                builder.add ("o", sink_input_objp);
+                foreach (string? role_objp in new string?[] { _objp_role_alert, _objp_role_multimedia,
+                                                             _objp_role_alarm, _objp_role_phone }) {
+                    if (role_objp != null)
+                        builder.add ("o", role_objp);
+                }
 
                 yield _pconn.call ("org.PulseAudio.Core1", "/org/pulseaudio/core1",
                         "org.PulseAudio.Core1", "ListenForSignal",
@@ -769,12 +787,124 @@ public class VolumeControlPulse : VolumeControl
         return conn;
     }
 
+    /* Per-role volumes (stream-restore entries) */
+    private string? role_path (VolumeControl.Stream role)
+    {
+        switch (role) {
+            case VolumeControl.Stream.ALERT: return _objp_role_alert;
+            case VolumeControl.Stream.MULTIMEDIA: return _objp_role_multimedia;
+            case VolumeControl.Stream.ALARM: return _objp_role_alarm;
+            case VolumeControl.Stream.PHONE: return _objp_role_phone;
+        }
+        return null;
+    }
+
+    /* Called from the D-Bus worker thread: only reads the paths. */
+    private int role_for_path (string? path)
+    {
+        if (path == null)
+            return -1;
+        if (path == _objp_role_alert)
+            return VolumeControl.Stream.ALERT;
+        if (path == _objp_role_multimedia)
+            return VolumeControl.Stream.MULTIMEDIA;
+        if (path == _objp_role_alarm)
+            return VolumeControl.Stream.ALARM;
+        if (path == _objp_role_phone)
+            return VolumeControl.Stream.PHONE;
+        return -1;
+    }
+
+    /* The loudest channel of an a(uu) volume, as the indicator shows it. */
+    private static PulseAudio.Volume max_channel_volume (Variant channels)
+    {
+        PulseAudio.Volume max = PulseAudio.Volume.MUTED;
+        uint32 position = 0, value = 0;
+        VariantIter iter = channels.iterator ();
+        while (iter.next ("(uu)", &position, &value)) {
+            if (value > max)
+                max = value;
+        }
+        return max;
+    }
+
+    private void update_role_volume (VolumeControl.Stream role, PulseAudio.Volume raw)
+    {
+        if (_role_raw_volumes[role] == raw)
+            return;
+        _role_raw_volumes[role] = raw;
+        this.role_volume_changed (role, volume_to_double (raw).clamp (0.0, 1.0));
+    }
+
+    private async void read_role_volumes ()
+    {
+        for (int i = 0; i < 4; i++) {
+            var role = (VolumeControl.Stream) i;
+            string? objp = role_path (role);
+            if (objp == null || _pconn == null)
+                continue;
+            try {
+                var props = yield _pconn.call ("org.PulseAudio.Ext.StreamRestore1.RestoreEntry",
+                        objp, "org.freedesktop.DBus.Properties", "Get",
+                        new Variant ("(ss)", "org.PulseAudio.Ext.StreamRestore1.RestoreEntry", "Volume"),
+                        null, DBusCallFlags.NONE, -1);
+                Variant channels;
+                props.get ("(v)", out channels);
+                update_role_volume (role, max_channel_volume (channels));
+            } catch (GLib.Error e) {
+                warning ("unable to get volume for role entry %s (%s)", objp, e.message);
+            }
+        }
+        this.role_availability_changed ();
+    }
+
+    public override bool role_available (VolumeControl.Stream role)
+    {
+        return _pulse_use_stream_restore && role_path (role) != null;
+    }
+
+    public override double get_role_volume (VolumeControl.Stream role)
+    {
+        return volume_to_double (_role_raw_volumes[role]).clamp (0.0, 1.0);
+    }
+
+    public override void set_role_volume (VolumeControl.Stream role, double volume)
+    {
+        if (!role_available (role))
+            return;
+        /* Report the new value at once; the VolumeUpdated echo then
+         * carries the same raw value and is ignored. If this is the
+         * active role, the echo also moves the main slider, as for any
+         * outside change. */
+        update_role_volume (role, double_to_volume (volume.clamp (0.0, 1.0)));
+        write_role_volume.begin (role, role_path (role), _role_raw_volumes[role]);
+    }
+
+    private async void write_role_volume (VolumeControl.Stream role, string objp, PulseAudio.Volume raw)
+    {
+        try {
+            var builder = new VariantBuilder (new VariantType ("a(uu)"));
+            builder.add ("(uu)", 0, raw);
+            yield _pconn.call ("org.PulseAudio.Ext.StreamRestore1.RestoreEntry",
+                    objp, "org.freedesktop.DBus.Properties", "Set",
+                    new Variant ("(ssv)", "org.PulseAudio.Ext.StreamRestore1.RestoreEntry", "Volume", builder.end ()),
+                    null, DBusCallFlags.NONE, -1);
+        } catch (GLib.Error e) {
+            warning ("unable to set volume for role entry %s (%s)", objp, e.message);
+            /* Show the real stored value again. */
+            read_role_volumes.begin ();
+        }
+    }
+
     /* PulseAudio Dbus (Stream Restore) logic */
     private void reconnect_pulse_dbus ()
     {
         /* In case of a reconnect */
+        bool was_using_stream_restore = _pulse_use_stream_restore;
         _pulse_use_stream_restore = false;
         _pa_volume_sig_count = 0;
+        if (was_using_stream_restore)
+            this.role_availability_changed ();
 
         _pconn = create_pulse_dbus_connection();
         if (_pconn == null)
@@ -796,6 +926,7 @@ public class VolumeControlPulse : VolumeControl
             /* Restore volume and update default entry */
             update_active_sink_input.begin (-1);
             _pulse_use_stream_restore = true;
+            read_role_volumes.begin ();
         }
     }
 

@@ -44,6 +44,30 @@ public class VolumeControlMock : VolumeControl
 		this.active_output_changed(val);
 	}
 
+	private double _role_volumes[4];
+	private bool _role_available[4] = { true, true, true, true };
+	public VolumeControl.Stream mock_last_set_role { get; set; default = VolumeControl.Stream.ALERT; }
+	public double mock_last_set_volume { get; set; default = -1.0; }
+	public int mock_set_count { get; set; default = 0; }
+
+	public override bool role_available (VolumeControl.Stream role) {
+		return _role_available[role];
+	}
+	public override double get_role_volume (VolumeControl.Stream role) {
+		return _role_volumes[role];
+	}
+	public override void set_role_volume (VolumeControl.Stream role, double volume) {
+		_role_volumes[role] = volume;
+		mock_last_set_role = role;
+		mock_last_set_volume = volume;
+		mock_set_count++;
+		this.role_volume_changed (role, volume);
+	}
+	public void mock_set_role_available (VolumeControl.Stream role, bool available) {
+		_role_available[role] = available;
+		this.role_availability_changed ();
+	}
+
 	public VolumeControlMock(IndicatorSound.Options options) {
 		base(options);
 

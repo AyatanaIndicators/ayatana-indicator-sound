@@ -97,12 +97,13 @@ public class IndicatorSound.Service: Object {
         this.actions.add_action (this.create_mic_volume_action ());
         this.actions.add_action (this.create_high_volume_action ());
         this.actions.add_action (this.create_volume_sync_action ());
+        this.create_role_volume_actions ();
 
         this.menus = new HashTable<string, SoundMenu> (str_hash, str_equal);
         this.menus.insert ("desktop_greeter", new SoundMenu (null, SoundMenu.DisplayFlags.SHOW_MUTE | SoundMenu.DisplayFlags.HIDE_PLAYERS | SoundMenu.DisplayFlags.GREETER_PLAYERS));
         this.menus.insert ("phone_greeter", new SoundMenu (null, SoundMenu.DisplayFlags.SHOW_SILENT_MODE | SoundMenu.DisplayFlags.HIDE_INACTIVE_PLAYERS | SoundMenu.DisplayFlags.GREETER_PLAYERS));
         this.menus.insert ("desktop", new SoundMenu ("indicator.desktop-settings", SoundMenu.DisplayFlags.SHOW_MUTE | SoundMenu.DisplayFlags.HIDE_INACTIVE_PLAYERS_PLAY_CONTROLS | SoundMenu.DisplayFlags.ADD_PLAY_CONTROL_INACTIVE_PLAYER));
-        this.menus.insert ("phone", new SoundMenu ("indicator.phone-settings", SoundMenu.DisplayFlags.SHOW_SILENT_MODE | SoundMenu.DisplayFlags.HIDE_INACTIVE_PLAYERS));
+        this.menus.insert ("phone", new SoundMenu ("indicator.phone-settings", SoundMenu.DisplayFlags.SHOW_SILENT_MODE | SoundMenu.DisplayFlags.HIDE_INACTIVE_PLAYERS | SoundMenu.DisplayFlags.SHOW_ROLE_VOLUMES));
 
         this.menus.@foreach ( (profile, menu) => {
             this.volume_control.bind_property ("active-mic", menu, "show-mic-volume", BindingFlags.SYNC_CREATE);
@@ -436,6 +437,51 @@ public class IndicatorSound.Service: Object {
 
     private void update_volume_action_state() {
         volume_action.set_state(create_volume_action_state());
+    }
+
+    /* One action per media role, holding that role's stored volume in
+     * [0.0, 1.0]. Unlike "volume", they never follow the playing stream.
+     * Indexed by VolumeControl.Stream. Handlers are methods, not closures,
+     * so the volume control's signals hold no reference to the service. */
+    private const string[] ROLE_VOLUME_ACTIONS = { "volume-alert", "volume-multimedia", "volume-alarm", "volume-phone" };
+    private SimpleAction[] role_volume_actions = new SimpleAction[4];
+
+    private void create_role_volume_actions () {
+        for (int i = 0; i < ROLE_VOLUME_ACTIONS.length; i++) {
+            var role = (VolumeControl.Stream) i;
+            var action = new SimpleAction.stateful (ROLE_VOLUME_ACTIONS[i], null,
+                                                    new Variant.double (volume_control.get_role_volume (role)));
+            action.set_enabled (volume_control.role_available (role));
+            action.change_state.connect (this.role_volume_change_state);
+            this.role_volume_actions[i] = action;
+            this.actions.add_action (action);
+        }
+
+        this.volume_control.role_volume_changed.connect (this.role_volume_changed);
+        this.volume_control.role_availability_changed.connect (this.role_availability_changed);
+    }
+
+    private void role_volume_change_state (SimpleAction action, Variant? val) {
+        if (val == null || !val.is_of_type (VariantType.DOUBLE))
+            return;
+        for (int i = 0; i < this.role_volume_actions.length; i++) {
+            if (this.role_volume_actions[i] == action) {
+                volume_control.set_role_volume ((VolumeControl.Stream) i, val.get_double ().clamp (0.0, 1.0));
+                return;
+            }
+        }
+    }
+
+    private void role_volume_changed (VolumeControl.Stream role, double volume) {
+        this.role_volume_actions[role].set_state (new Variant.double (volume));
+    }
+
+    private void role_availability_changed () {
+        for (int i = 0; i < this.role_volume_actions.length; i++) {
+            var role = (VolumeControl.Stream) i;
+            this.role_volume_actions[i].set_enabled (volume_control.role_available (role));
+            this.role_volume_actions[i].set_state (new Variant.double (volume_control.get_role_volume (role)));
+        }
     }
 
     private SimpleAction volume_action;
